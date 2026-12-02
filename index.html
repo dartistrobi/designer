@@ -1726,6 +1726,34 @@ h2 span[style*="color: var(--blue)"] {
   .hero-dp.dp-full { left: calc(var(--u) * -224.5); top: calc(var(--u) * 185); width: calc(var(--u) * 1530); height: calc(var(--u) * 1530); }
 }
 </style>
+<style id="reel-sound-fix">
+/* showreel: small speaker button, visible only while the browser is holding the sound back (until the first tap) */
+.reel-unmute {
+  position: absolute;
+  right: 14px; bottom: 16px;
+  z-index: 6;
+  width: 38px; height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(10, 10, 14, 0.5);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.85);
+  pointer-events: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.3s, transform 0.3s, background 0.25s;
+}
+.reel-unmute svg { width: 17px; height: 17px; display: block; }
+.reel.sound-blocked .reel-unmute { opacity: 1; transform: none; pointer-events: auto; }
+.reel-unmute:hover { background: rgba(126, 57, 236, 0.85); border-color: transparent; }
+.reel.no-video .reel-unmute { display: none; }
+@media (max-width: 500px) { .reel-unmute { right: 11px; bottom: 13px; width: 34px; height: 34px; } }
+</style>
 <style id="spider-theme">
 /* ═════════════════════════  SPIDER WEB THEME  ═════════════════════════
    Soft cobwebs behind every section, tiny webs resting on the buttons and
@@ -2090,11 +2118,12 @@ main > section, .footer { isolation: isolate; }
            (video.mp4 / reel.mp4 / portfolio.mp4 naam o kaj korbe.)  Optional cover chobi:  Video/poster.jpg -->
       <div class="reel-wrap reveal">
         <div class="reel" id="aboutFrame">
-          <video class="reel-video" id="aboutVideo" muted loop playsinline preload="none" disablepictureinpicture aria-label="Md. Robiul showreel">
+          <video class="reel-video" id="aboutVideo" muted loop playsinline webkit-playsinline preload="none" disablepictureinpicture aria-label="Md. Robiul showreel">
           <source src="works/video/portfolio.mp4" type="video/mp4">
           </video>
           <div class="reel-fallback" aria-hidden="true"><img src="dp-hero.webp" alt="" loading="lazy"></div>
           <button class="reel-play" id="videoPlay" type="button" aria-label="Play showreel"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></svg></button>
+          <button class="reel-unmute" id="videoSound" type="button" aria-label="Turn sound on" title="Sound on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="currentColor" stroke="none"/><path d="m16 9 5 6M21 9l-5 6"/></svg></button>
           <div class="reel-progress" aria-hidden="true"><span id="videoProgress"></span></div>
         </div>
       </div>
@@ -2823,32 +2852,59 @@ if (contactForm) {
   var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var onScreen = false, userPaused = reduced, failed = false, armed = false, raf = 0;
 
-  // Sound: the showreel plays WITH sound. Browsers only allow that once the visitor has clicked / tapped /
-  // pressed a key somewhere on the page; until then it plays silently and the sound comes on with that first touch.
-  var soundUnlocked = !!(navigator.userActivation && navigator.userActivation.hasBeenActive);
+  // Sound: the showreel plays WITH sound. Every browser (Chrome / Samsung / Firefox / Safari on iPhone) only allows that
+  // after the visitor has tapped / clicked / pressed a key on the page. Until then the video plays silently and the
+  // first real tap switches the sound on - a tap on the video itself keeps it playing, the next tap pauses it.
   var forcedMute = false;                                  // true while the browser is holding the sound back
-  var GESTURES = ['pointerup', 'click', 'keydown', 'touchend'];
-  function listen(on) {
-    GESTURES.forEach(function (t) { document[on ? 'addEventListener' : 'removeEventListener'](t, onGesture, true); });
+  var everTapped = !!(navigator.userActivation && navigator.userActivation.hasBeenActive);
+  var attempt = 0, handled = false, handledAt = 0, touchX = 0, touchY = 0, touchT = 0;
+  var soundBtn = document.getElementById('videoSound');
+
+  function hasAudio() {                                    // false only when the browser clearly says "no audio track"
+    if (typeof video.mozHasAudio === 'boolean') return video.mozHasAudio;
+    if (video.readyState > 0 && video.audioTracks && typeof video.audioTracks.length === 'number') return video.audioTracks.length > 0;
+    return true;
   }
+  function syncHint() {                                    // the little speaker button shows only while sound is held back
+    var on = forcedMute && !video.paused && video.muted && hasAudio();
+    if (on) frame.classList.add('sound-blocked'); else frame.classList.remove('sound-blocked');
+  }
+  function shouldPlay() { return video.paused && onScreen && !userPaused && !failed && !document.hidden; }
+
   function unlockSound() {
-    soundUnlocked = true;
-    listen(false);
-    if (!forcedMute) return;
+    if (!forcedMute) return false;
+    var id = ++attempt;
     forcedMute = false; video.muted = false;
-    setTimeout(function () {                               // safety: if the browser still refused, go back to silent
-      if (video.paused && onScreen && !userPaused && !failed) {
-        soundUnlocked = false; forcedMute = true; video.muted = true; listen(true); play();
+    if (shouldPlay()) play();                              // an autoplay the browser had refused can start right inside the tap
+    handled = !video.paused; handledAt = Date.now();       // "this tap already did its job" (see toggle)
+    setTimeout(function () {                               // safety: the browser still said no -> back to silent, ask again on the next tap
+      if (id !== attempt || failed) return;
+      if (video.muted || shouldPlay()) {
+        forcedMute = true; video.muted = true; handled = false;
+        if (shouldPlay()) { var q = video.play(); if (q && q.catch) q.catch(function () {}); }
       }
-    }, 300);
+      syncHint();
+    }, 350);
+    syncHint();
+    return true;
   }
   function onGesture(e) {
-    if (e.type === 'keydown' && (e.key === 'Escape' || e.metaKey || e.ctrlKey || e.altKey)) return;
+    var t = e.type;
+    if (t === 'touchstart') { var s = e.touches && e.touches[0]; if (s) { touchX = s.clientX; touchY = s.clientY; touchT = Date.now(); } return; }
+    if (t === 'keydown' && (e.key === 'Escape' || e.key === 'Tab' || e.metaKey || e.ctrlKey || e.altKey)) return;
+    if (t === 'touchend') {                                // only a real tap - not the end of a swipe-scroll
+      var c = e.changedTouches && e.changedTouches[0];
+      if (!c || Math.abs(c.clientX - touchX) > 10 || Math.abs(c.clientY - touchY) > 10 || Date.now() - touchT > 700) return;
+    }
     var ua = navigator.userActivation;
-    if (ua && !ua.isActive && !ua.hasBeenActive) return;   // e.g. the end of a swipe-scroll — not a real tap yet
-    unlockSound();
+    if (ua && !ua.isActive && !ua.hasBeenActive) return;   // the browser does not count this as a tap (yet)
+    everTapped = true;
+    if (unlockSound()) return;
+    // nothing to unmute: a tap can still start a video the browser refused to autoplay (e.g. iPhone low-power mode)
+    if (shouldPlay() && !(e.target && frame.contains && frame.contains(e.target))) play();
   }
-  listen(true);
+  ['pointerup', 'touchend', 'click', 'keydown'].forEach(function (t) { document.addEventListener(t, onGesture, true); });
+  document.addEventListener('touchstart', onGesture, { capture: true, passive: true });   // listeners stay: a refused autoplay can come back later
 
   function noVideo() {
     failed = true;
@@ -2912,19 +2968,23 @@ if (contactForm) {
   video.addEventListener('playing', function () {
     frame.classList.add('playing'); frame.classList.remove('paused');
     cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
+    syncHint();
   });
   video.addEventListener('pause', function () {
     frame.classList.remove('playing');
     if (!failed) frame.classList.add('paused');
     cancelAnimationFrame(raf);
+    syncHint();
   });
+  video.addEventListener('volumechange', syncHint);
 
   function play() {
-    if (!forcedMute) video.muted = false;                  // try with sound first
+    if (!forcedMute || everTapped) { forcedMute = false; video.muted = false; }   // try with sound first
+    if (video.muted) forcedMute = true;                    // the browser put it straight back to silent -> wait for a tap
     var p = video.play();
-    if (p && p.catch) p.catch(function () {
-      if (failed) return;
-      if (!video.muted) {                                  // sound not allowed yet → play silently for now
+    if (p && p.catch) p.catch(function (err) {
+      if (failed || (err && err.name === 'AbortError')) return;   // AbortError = paused again before it started (quick scroll) - not a sound problem
+      if (!video.muted) {                                  // sound not allowed yet -> play silently for now
         forcedMute = true; video.muted = true;
         var q = video.play(); if (q && q.catch) q.catch(function () { frame.classList.add('paused'); });
       } else frame.classList.add('paused');
@@ -2940,7 +3000,8 @@ if (contactForm) {
   function toggle() {
     if (failed) return;
     arm();
-    if (!soundUnlocked) unlockSound();                     // a click is also the gesture that allows sound
+    if (handled && Date.now() - handledAt < 800) { handled = false; return; }   // this same tap just switched the sound on
+    if (unlockSound() && !video.paused) return;
     if (video.paused) { userPaused = false; play(); }
     else { userPaused = true; video.pause(); }
   }
@@ -3558,7 +3619,7 @@ function copyPrompt(btn) {
         layer.setAttribute('aria-hidden', 'true');
         sec.appendChild(layer);
       }
-      layer.replaceChildren();
+      while (layer.firstChild) layer.removeChild(layer.firstChild);
       const rnd = prng(SEED + (idx + 1) * 7919);
       const H = sec.offsetHeight;
       const g = parseFloat(getComputedStyle(sec).paddingLeft) || (mob ? 20 : 120);
